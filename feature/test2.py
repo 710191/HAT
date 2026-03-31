@@ -13,7 +13,6 @@ import numpy as np
 from tqdm import tqdm
 
 from hat_arch import HAT
-from hat_feat import HAT_feat
 from build import load_cfg, build_model 
 from dataset import DIV2KFeatureDataset
 from visualization import save_feature_map
@@ -24,26 +23,30 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("Using device:", device)
 
 # dataset & dataloader
-dataset = DIV2KFeatureDataset(root='../datasets/DIV2K_train_HR')
+root = '../datasets/DIV2K_train_HR'
+all_paths = sorted([os.path.join(root, x) for x in os.listdir(root)])
+train_paths = all_paths[:96]
+val_paths = all_paths[96:104]
 
-train_idx = list(range(96))  # 前 96 張做 train
-val_idx = list(range(97, 104))  # 後 8 張做 validation
-train_dataset = Subset(dataset, train_idx)
-val_dataset = Subset(dataset, val_idx)
+train_dataset = DIV2KFeatureDataset(train_paths, mode='train')
+val_dataset = DIV2KFeatureDataset(val_paths, mode='val')
 
 train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True)
-val_loader = DataLoader(val_dataset, batch_size=8, shuffle=True)
+val_loader = DataLoader(val_dataset, batch_size=8, shuffle=False)
 
 # model
 cfg = load_cfg("config.yml")
-backbone = build_model(cfg, device=device)
+model = build_model(cfg, device=device)
 
 # load checkpoint
-if cfg["path"].get("resume_state", None) is not None and os.path.exists(cfg["path"]["resume_state"]):
-    print("Resume training from checkpoint")
+resume_dir = cfg['path']['resume_dir']
+resume_epoch = 0
+resume_path = f'{resume_dir}/ver3_epoch_{resume_epoch}.pth'
+
+if resume_path is not None and os.path.exists(resume_path):
+    print("Resume training from checkpoint", "resum_epoch =", resume_epoch)
 
     ckpt = torch.load(cfg["path"]["resume_state"], map_location=device)
-    model = HAT_feat(backbone).to(device)
     model.load_state_dict(ckpt["state_dict"], strict=False)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
@@ -57,16 +60,15 @@ else:
     checkpoint = torch.load(cfg['path']['pretrain_network_g'], map_location=device)
     param_key = cfg['path'].get('param_key_g', None)
     state_dict = checkpoint[param_key] if param_key else checkpoint
-    backbone.load_state_dict(state_dict, strict=False)
-    
-    model = HAT_feat(backbone).to(device)
+    model.load_state_dict(state_dict, strict=False)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
 
 criterion = nn.L1Loss()
 
 # training loop
-for epoch in range(100):
+start_epoch = resume_epoch + 1
+for epoch in range(start_epoch, 100):
 
     # training
     model.train()
@@ -147,7 +149,8 @@ for epoch in range(100):
                 is_hr=True,
                 x=xi,
                 y=yi,
-                size=lr_feat.shape[2]   # 注意用 lr_feat
+                size=lr_feat.shape[2],   # 注意用 lr_feat
+                epoch = epoch
             )
 
             # HR cropped region
@@ -156,20 +159,22 @@ for epoch in range(100):
             save_feature_map(
                 hr_crop_vis,
                 path=f"./output/epoch_{epoch}_val_{i}_HR_crop.png",
-                is_hr=False
+                is_hr=False,
+                epoch = epoch
             )
 
             # LR cropped region
             save_feature_map(
                 lr_feat,
-                path=f"./output/epoch_{epoch}_val_{i}_LR_crop.png"
+                path=f"./output/epoch_{epoch}_val_{i}_LR_crop.png",
+                epoch = epoch
             )
 
         print(f"Epoch {epoch} validation loss: {val_loss/len(val_loader):.6f} (match: {val_match_loss/len(val_loader):.6f}, contrastive: {val_contrastive_loss/len(val_loader):.6f})")
 
     # my checkpoint
     if epoch % 10 == 0:
-        save_path = f"./checkpoints/hat_feat_epoch_{epoch}.pth"
+        save_path = f"{cfg['path']['resume_dir']}/hat_feat_epoch_{epoch}.pth"
 
         torch.save({
             "epoch": epoch,
